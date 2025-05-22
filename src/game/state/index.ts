@@ -5,6 +5,7 @@ import { create } from "zustand";
 import { combine } from "zustand/middleware";
 import { ControllerSizes } from "../utils/position";
 import { DuelEvent } from "./event";
+import { uuid } from "../../lib/uuid";
 
 export interface GameState {
   players: [PlayerState, PlayerState];
@@ -25,6 +26,7 @@ export interface GameState {
   debug: {
     ocgMessages: OcgMessage[];
   };
+  overlayVideo: { url: string } | null;
 }
 
 export type EventGameState = Pick<
@@ -58,7 +60,8 @@ export interface CardAction {
     | "specialSummon"
     | "setMonster"
     | "setSpell"
-    | "changePos";
+    | "changePos"
+    | "attack";
   card: CardInfo | null;
   response: OcgResponse;
 }
@@ -254,6 +257,7 @@ export const useGameStore = create(
       debug: {
         ocgMessages: [],
       },
+      overlayVideo: null,
     } as GameState,
     (set) => ({
       appendDuelLog(...messages: OcgMessage[]) {
@@ -265,7 +269,7 @@ export const useGameStore = create(
         set(({ events }) => ({
           events: [
             ...events.slice(0, replaceLast ? -1 : undefined),
-            { ...event, id: crypto.randomUUID() },
+            { ...event, id: uuid() },
           ],
         }));
       },
@@ -309,6 +313,12 @@ export const useGameStore = create(
       },
       closeDialog() {
         set(() => ({ dialog: null }));
+      },
+      showVideo(video: { url: string }) {
+        set(() => ({ overlayVideo: video }));
+      },
+      hideVideo() {
+        set(() => ({ overlayVideo: null }));
       },
     }),
   ),

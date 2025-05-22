@@ -18,6 +18,10 @@ function base64ToPasscodes(base64: string) {
 }
 
 function base64ToBytes(base64: string) {
-  const binString = atob(base64);
-  return Uint8Array.from(binString, (m) => m.codePointAt(0)!);
+  if (typeof atob === "function") {
+    const binString = atob(base64);
+    return Uint8Array.from(binString, (m) => m.codePointAt(0)!);
+  }
+  // Node.js fallback
+  return Uint8Array.from(Buffer.from(base64, "base64"));
 }

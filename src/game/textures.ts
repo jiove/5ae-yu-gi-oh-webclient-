@@ -6,8 +6,15 @@ export const textureHighlight = "/images/card-highlight.png";
 
 export const textureChain = "/images/chain.png";
 
-export const textureCardFront = (code: number) =>
-  getProxiedUrl(`https://images.ygoprodeck.com/images/cards/${code}.jpg`);
+export const textureCardFront = (code: number) => {
+  // I nostri custom: 61000000+ o 100000000+
+  if (code >= 61000000) {
+    return `/images/custom/${code}.jpg`;
+  }
+  return getProxiedUrl(
+    `https://images.ygoprodeck.com/images/cards/${code}.jpg`,
+  );
+};
 
 export const textureCardBack = getProxiedUrl(
   "https://ms.yugipedia.com//thumb/e/e5/Back-EN.png/800px-Back-EN.png",

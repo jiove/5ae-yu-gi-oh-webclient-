@@ -41,8 +41,27 @@ export async function getCards(
       return cards;
     }
 
-    const db = await getCardsDatabaseCached("cards");
-    cards.push(...(await db.getCards(toRequest)));
+    const dbOfficial = await getCardsDatabaseCached("cards");
+    const dbCustom = await getCardsDatabaseCached("custom").catch(() => null);
+
+    const notFound: number[] = [];
+    cards.push(
+      ...(
+        await dbOfficial.getCards(toRequest)
+      ).filter((c) => {
+        if (c) return true;
+        return false;
+      }),
+    );
+    // collect those still missing
+    for (const code of toRequest) {
+      if (!cards.some((c) => c.id === code)) {
+        notFound.push(code);
+      }
+    }
+    if (dbCustom && notFound.length) {
+      cards.push(...(await dbCustom.getCards(notFound)));
+    }
     return cards;
   })();
 

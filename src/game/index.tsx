@@ -19,7 +19,7 @@ import { Canvas, extend, ThreeElements, ThreeEvent } from "@react-three/fiber";
 import { Bloom, EffectComposer, Vignette } from "@react-three/postprocessing";
 import { useQuery } from "@tanstack/react-query";
 import { animate, AnimatePresence, motion } from "framer-motion";
-import { OcgDuelHandle, OcgPosition, OcgResponseType } from "ocgcore-wasm";
+import { OcgDuelHandle, OcgPosition, OcgResponseType, SelectIdleCMDAction, OcgType } from "ocgcore-wasm";
 import {
   ComponentProps,
   ComponentPropsWithRef,
@@ -101,6 +101,8 @@ import {
   useControllerSizes,
   useHandOffset,
 } from "./utils/position";
+import { uuid } from "../lib/uuid";
+import React from "react";
 
 extend({
   Group,
@@ -165,6 +167,59 @@ function Game({ loadGame }: GameProps) {
     gs().setSelectedCard(null);
   });
 
+  // play video on summon
+  const summonEvent = useGameEventOfType("move", (ev) => (ev as any).reason === "summon");
+  useEffect(() => {
+    if (!summonEvent) return;
+    (async () => {
+      const code = (summonEvent.event as any).nextCard?.code as
+        | number
+        | undefined;
+    if (!code) return;
+    const card = loadedData.cards.get(code);
+    if (!card) return;
+    const isMonster = (card.data.type & OcgType.MONSTER) !== 0;
+      const dir = isMonster
+        ? "mostro"
+        : card.data.type & OcgType.TRAP
+        ? "trappola"
+        : "magia";
+      const byCode = `/videos/${dir}/${code}.mp4`;
+      if (await urlExists(byCode)) {
+        useGameStore.getState().showVideo({ url: byCode });
+        return;
+      }
+      const byName = `/videos/${dir}/${sanitizeFileName(card.name)}.mp4`;
+      if (await urlExists(byName)) {
+        useGameStore.getState().showVideo({ url: byName });
+      }
+    })();
+  }, [summonEvent?.id]);
+
+  // play video on spell/trap activation (chain start)
+  const chainEvent = useGameEventOfType("chain");
+  useEffect(() => {
+    if (!chainEvent) return;
+    (async () => {
+    const code = chainEvent.event.card.code;
+    const card = loadedData.cards.get(code);
+    if (!card) return;
+    const isSpell = (card.data.type & OcgType.SPELL) !== 0;
+    const isTrap = (card.data.type & OcgType.TRAP) !== 0;
+    if (!isSpell && !isTrap) return;
+    const dir = isTrap ? "trappola" : "magia";
+      const byCode = `/videos/${dir}/${code}.mp4`;
+      if (await urlExists(byCode)) {
+        useGameStore.getState().showVideo({ url: byCode });
+        return;
+      }
+      const byName = `/videos/${dir}/${sanitizeFileName(card.name)}.mp4`;
+      if (await urlExists(byName)) {
+        useGameStore.getState().showVideo({ url: byName });
+      }
+    })();
+  }, [chainEvent?.id]);
+
   return (
     <>
       <GameInitializer />
@@ -183,6 +238,8 @@ function Game({ loadGame }: GameProps) {
         <OverlayPileList />
         <OverlayPlayerStats controller={0} />
         <OverlayPlayerStats controller={1} />
+        <GlobalActions />
+        <VideoOverlay />
         <Canvas shadows dpr={[1, 2]}>
           <Suspense>
             <PerspectiveCamera makeDefault fov={70} position={[0, -2, 16]} />
@@ -840,8 +897,10 @@ function DialogSelectActionMany({
             if (selected === null) {
               return;
             }
+            if ("response" in actions[selected] && actions[selected].response) {
             sendResponse(actions[selected].response);
             runSimulatorStep();
+            }
           }}
           aria-disabled={selected === null}
         >
@@ -1130,7 +1189,7 @@ function RenderCardActions({ card, wrapperRef }: RenderCardActionsProps) {
                     if ("actions" in c) {
                       gs().setSelectedCard(null);
                       gs().openDialog({
-                        id: crypto.randomUUID(),
+                        id: uuid(),
                         player: gs().turnPlayer,
                         title: `Select action ${c.actions[0].kind}`,
                         type: "actionMany",
@@ -1303,13 +1362,20 @@ type RenderCardOverlayProps = {
 function RenderCardOverlay({ actions }: RenderCardOverlayProps) {
   const idle = useGameStore((s) => s.events.length === 0);
   const hasActivateOrSS = useMemo(() => {
-    return actions.some(
-      (a) =>
-        a.kind === "activate" ||
-        a.kind === "specialSummon" ||
-        a.kind === "many_activate" ||
-        a.kind === "many_specialSummon",
-    );
+    return actions.some((a) => {
+      const k = a.kind.startsWith("many_") ? a.kind.slice(5) : a.kind;
+      return (
+        [
+          "activate",
+          "specialSummon",
+          "summon",
+          "setMonster",
+          "setSpell",
+          "changePos",
+          "attack",
+        ] as const
+      ).includes(k as any);
+    });
   }, [actions]);
 
   if (actions.length === 0 || !idle) {
@@ -1414,70 +1480,102 @@ function useAllCards() {
   }, [players]);
 }
 
-// type TestMaterialProps = ShaderMaterialProps & {};
+// ----------------------------------------------------------------
+// Global actions (e.g., End Phase / Battle Phase buttons)
+// ----------------------------------------------------------------
 
-// function TestMaterial({ ...props }: TestMaterialProps) {
-//   const [uniforms] = useState(() => {
-//     return UniformsUtils.merge([
-//       ShaderLib.standard.uniforms,
-//       { cameraLengthInverse: { value: 0 } },
-//     ]);
-//   });
+function GlobalActions() {
+  const action = useGameStore((s) =>
+    s.actions.find((a) => a.kind === "continue"),
+  );
 
-//   const camera = useThree((s) => s.camera);
+  if (!action) return null;
 
-//   const ref = useRef<ShaderMaterial>(null);
+  let label = "Continue";
+  if (
+    action.response.type === OcgResponseType.SELECT_IDLECMD &&
+    (action.response.action === SelectIdleCMDAction.TO_BP ||
+      action.response.action === SelectIdleCMDAction.TO_EP)
+  ) {
+    label =
+      action.response.action === SelectIdleCMDAction.TO_BP
+        ? "Battle Phase"
+        : "End Turn";
+  }
 
-//   useFrame(() => {
-//     if (!ref.current) {
-//       return;
-//     }
-//     ref.current.uniforms.cameraLengthInverse.value =
-//       1 / camera.position.length();
-//   });
+  return (
+    <div className="absolute bottom-[2cqw] left-1/2 -translate-x-1/2 z-10">
+      <Button
+        onClick={() => {
+          sendResponse(action.response as any);
+          runSimulatorStep();
+        }}
+      >
+        {label}
+      </Button>
+    </div>
+  );
+}
 
-//   return (
-//     <shaderMaterial
-//       ref={ref}
-//       onBeforeCompile={(shader) => {
-//         shader.vertexShader = shader.vertexShader.replace(
-//           "void main() {",
-//           `
-//           uniform float cameraLengthInverse;
-//           void main() {
-//         `
-//         );
-//         shader.vertexShader = shader.vertexShader.replace(
-//           "#include <project_vertex>",
-//           `
-// vec4 mvPosition = vec4( transformed, 1.0 );
-// #ifdef USE_BATCHING
-//   mvPosition = batchingMatrix * mvPosition;
-// #endif
-// #ifdef USE_INSTANCING
-//   mvPosition = instanceMatrix * mvPosition;
-// #endif
+// ----------------------------------------------------------------
+// Video overlay when a card is summoned/activated
+// ----------------------------------------------------------------
 
-// mvPosition = modelViewMatrix * mvPosition;
+function VideoOverlay(): React.ReactElement | null {
+  const video = useGameStore((s) => s.overlayVideo);
+  const hide = useGameStore((s) => s.hideVideo);
 
-// gl_Position = projectionMatrix * mvPosition;
-//         `
-//         );
-//       }}
-//       lights
-//       vertexColors
-//       uniforms={uniforms}
-//       vertexShader={ShaderLib.standard.vertexShader}
-//       fragmentShader={ShaderLib.standard.fragmentShader}
-//       extensions={
-//         {
-//           derivatives: true,
-//           fragDepth: false,
-//           drawBuffers: false,
-//           shaderTextureLOD: false,
-//         } as any
-//       }
-//       {...props}
-//     />
-//   );
-// }
+  if (!video) return null;
+
+  return (
+    <div
+      className="absolute inset-0 z-50 flex items-center justify-center bg-black/80"
+      onClick={hide}
+    >
+      {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
+      <video
+        src={video.url}
+        autoPlay
+        onEnded={hide}
+        className="max-h-[80vh] max-w-[80vw]"
+      />
+    </div>
+  );
+}
+
+// helper to test url existence
+async function urlExists(url: string) {
+  try {
+    const res = await fetch(url, { method: "HEAD" });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeFileName(name: string) {
+  return name
+    .toLowerCase()
+    .replace(/[^a-z0-9\s\-]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function showVideoForCard(code: number, typeBits: number, name: string) {
+  const card = {code, typeBits, name};
+  const isMonster = (card.typeBits & OcgType.MONSTER) !== 0;
+  const isTrap = (card.typeBits & OcgType.TRAP) !== 0;
+  const dir = isMonster ? "mostro" : isTrap ? "trappola" : "magia";
+  const byCode = `/videos/${dir}/${card.code}.mp4`;
+  const tryShow = async () => {
+    if (await urlExists(byCode)) {
+      useGameStore.getState().showVideo({ url: byCode });
+      return;
+    }
+    const byName = `/videos/${dir}/${sanitizeFileName(card.name)}.mp4`;
+    if (await urlExists(byName)) {
+      useGameStore.getState().showVideo({ url: byName });
+    }
+  };
+  void tryShow();
+}

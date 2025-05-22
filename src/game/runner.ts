@@ -20,6 +20,7 @@ import createCore, {
   OcgResponse,
   OcgResponseType,
   SelectIdleCMDAction,
+  SelectBattleCMDAction,
   ocgLogTypeString,
   ocgMessageTypeStrings,
   ocgPositionParse,
@@ -45,6 +46,7 @@ import {
   useGameStore,
 } from "./state";
 import { textureCardFront } from "./textures";
+import { uuid } from "../lib/uuid";
 
 const coreUrl = new URL("ocgcore-wasm/lib/ocgcore.sync.wasm", import.meta.url);
 let ocg: OcgCoreSync | null = null;
@@ -469,7 +471,13 @@ export function runSimulatorStep() {
         break;
       }
       case OcgMessageType.NEW_TURN: {
-        console.log(`NEW TURN: Player ${m.player + 1}`);
+        const nextState = {
+          ...egs(),
+          turn: egs().turn + 1,
+          turnPlayer: m.player as 0 | 1,
+          phase: "dp" as const,
+        };
+        gs().queueEvent({ event: { type: "phase" }, nextState });
         break;
       }
       case OcgMessageType.NEW_PHASE: {
@@ -521,7 +529,7 @@ export function runSimulatorStep() {
       case OcgMessageType.SELECT_OPTION: {
         gs().openDialog({
           type: "option",
-          id: crypto.randomUUID(),
+          id: uuid(),
           player: m.player as 0 | 1,
           title: "Select an option",
           options: m.options.map((o, i) => ({
@@ -617,6 +625,30 @@ export function runSimulatorStep() {
             },
           });
         }
+
+        // End turn / phase changes
+        if (m.to_bp) {
+          actions.push({
+            kind: "continue",
+            card: null,
+            response: {
+              type: OcgResponseType.SELECT_IDLECMD,
+              action: SelectIdleCMDAction.TO_BP,
+              index: null,
+            },
+          });
+        }
+        if (m.to_ep) {
+          actions.push({
+            kind: "continue",
+            card: null,
+            response: {
+              type: OcgResponseType.SELECT_IDLECMD,
+              action: SelectIdleCMDAction.TO_EP,
+              index: null,
+            },
+          });
+        }
         gs().setActions(actions);
         break;
       }
@@ -640,7 +672,7 @@ export function runSimulatorStep() {
           const nextState = setCard(
             egs(),
             {
-              id: crypto.randomUUID(),
+              id: uuid(),
               code,
               position,
               pos: dest,
@@ -812,7 +844,7 @@ export function runSimulatorStep() {
         }
 
         gs().openDialog({
-          id: crypto.randomUUID(),
+          id: uuid(),
           title: m.forced ? `Chain an optional effect.` : "Chain an effect.",
           type: "chain",
           player: m.player as 0 | 1,
@@ -828,7 +860,7 @@ export function runSimulatorStep() {
       case OcgMessageType.SELECT_YESNO: {
         const title = getDesc(m.description);
         gs().openDialog({
-          id: crypto.randomUUID(),
+          id: uuid(),
           title: title ?? `${m.description}`,
           player: m.player as 0 | 1,
           type: "yesno",
@@ -862,7 +894,7 @@ export function runSimulatorStep() {
         }
 
         gs().openDialog({
-          id: crypto.randomUUID(),
+          id: uuid(),
           title: text,
           type: "effectyn",
           player: m.player as 0 | 1,
@@ -871,7 +903,7 @@ export function runSimulatorStep() {
       }
       case OcgMessageType.SELECT_CARD: {
         gs().openDialog({
-          id: crypto.randomUUID(),
+          id: uuid(),
           title: `Select ${m.min} to ${m.max} card(s).`,
           type: "cards",
           player: m.player as 0 | 1,
@@ -900,7 +932,7 @@ export function runSimulatorStep() {
       case OcgMessageType.SELECT_POSITION: {
         const positions = ocgPositionParse(m.positions).map(convertPosition);
         gs().openDialog({
-          id: crypto.randomUUID(),
+          id: uuid(),
           title: `Select position for ${getCardName(m.code)}`,
           type: "position",
           player: m.player as 0 | 1,
@@ -911,7 +943,7 @@ export function runSimulatorStep() {
       }
       case OcgMessageType.SELECT_UNSELECT_CARD: {
         gs().openDialog({
-          id: crypto.randomUUID(),
+          id: uuid(),
           title: `Select/unselect cards`,
           type: "selectUnselect",
           player: m.player as 0 | 1,
@@ -991,6 +1023,65 @@ export function runSimulatorStep() {
         break;
       }
       case OcgMessageType.RETRY: {
+        break;
+      }
+      case OcgMessageType.SELECT_BATTLECMD: {
+        const actions: CardAction[] = [];
+
+        for (const [index, action] of m.chains.entries()) {
+          actions.push({
+            kind: "activate",
+            response: {
+              type: OcgResponseType.SELECT_BATTLECMD,
+              action: SelectBattleCMDAction.SELECT_CHAIN,
+              index,
+            } as any,
+            card: {
+              ...getCardInPos(egs(), convertLocation(action)!)!,
+              code: action.code,
+            },
+          });
+        }
+
+        for (const [index, action] of m.attacks.entries()) {
+          actions.push({
+            kind: "attack",
+            response: {
+              type: OcgResponseType.SELECT_BATTLECMD,
+              action: SelectBattleCMDAction.SELECT_BATTLE,
+              index,
+            } as any,
+            card: {
+              ...getCardInPos(egs(), convertLocation(action)!)!,
+              code: action.code,
+            },
+          });
+        }
+
+        if (m.to_m2) {
+          actions.push({
+            kind: "continue",
+            card: null,
+            response: {
+              type: OcgResponseType.SELECT_BATTLECMD,
+              action: SelectBattleCMDAction.TO_M2,
+              index: null,
+            } as any,
+          });
+        }
+        if (m.to_ep) {
+          actions.push({
+            kind: "continue",
+            card: null,
+            response: {
+              type: OcgResponseType.SELECT_BATTLECMD,
+              action: SelectBattleCMDAction.TO_EP,
+              index: null,
+            } as any,
+          });
+        }
+
+        gs().setActions(actions);
         break;
       }
       default: {
@@ -1113,7 +1204,7 @@ function setupPile(
     { length },
     (_, i) =>
       ({
-        id: crypto.randomUUID(),
+        id: uuid(),
         code: 0,
         pos: { controller, location: loc, sequence: i, overlay: null },
         position: "down_atk",

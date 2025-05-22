@@ -5,7 +5,11 @@
   "main": "index.js",
   "scripts": {
     "dev": "next dev",
-    "build": "next build"
+    "build": "next build",
+    "process-images": "node scripts/process-images.js",
+    "build-custom-cards": "node scripts/build-custom-cards.js",
+    "fix-csv": "node scripts/fix-csv.js",
+    "rename-videos": "node scripts/rename-videos.js"
   },
   "keywords": [],
   "author": "",
@@ -41,6 +45,8 @@
     "react-twc": "^1.4.2",
     "react-use-measure": "^2.1.1",
     "remeda": "^2.19.1",
+    "sharp": "^0.33.3",
+    "socket.io-client": "^4.7.5",
     "tailwind-merge": "^2.6.0",
     "tailwindcss": "^3.4.17",
     "three": "^0.172.0",

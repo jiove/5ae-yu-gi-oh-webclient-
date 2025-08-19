@@ -1,3 +1,4 @@
+import { Socket } from "socket.io-client";
 import {
   LoadDeckResponse,
   LoadDeckResponseCard,
@@ -74,6 +75,782 @@ export interface CreateGameOptions {
     deck: string;
   };
   seed: [string, string, string, string];
+}
+
+export async function createOnlineGame(
+  socket: Socket,
+  options: CreateGameOptions,
+  signal?: AbortSignal,
+) {
+  gameInstance = null;
+
+  const [deckData] = await Promise.all([
+    fetch(`/api/loadDeck`, {
+      method: "post",
+      body: JSON.stringify({
+        player1: { deck: options.player1.deck },
+        player2: { deck: options.player2.deck },
+      }),
+      headers: { "content-type": "application/json" },
+      signal,
+    }).then((r) => r.json() as Promise<LoadDeckResponse>),
+    libPromise,
+  ]);
+
+  if (signal?.aborted) {
+    return null;
+  }
+
+  loadedData.cards = new Map<number, (typeof deckData.cards)[number]>(
+    deckData.cards.map((c) => [c.id, c]),
+  );
+  loadedData.scripts = new Map(deckData.scripts);
+  loadedData.strings = {
+    system: new Map(deckData.strings.system),
+    counter: new Map(deckData.strings.counter),
+    setname: new Map(deckData.strings.setname),
+    victory: new Map(deckData.strings.victory),
+  };
+
+  useGameStore.setState({
+    ...useGameStore.getInitialState(),
+    online: true,
+    players: [
+      {
+        lp: 8000,
+        field: {
+          deck: setupPile(0, deckData.player1.deck.main.length, "deck"),
+          extra: setupPile(0, deckData.player1.deck.extra.length, "extra").map(
+            (c, i) => ({ ...c, code: deckData.player1.deck.extra[i] }),
+          ),
+          banish: [],
+          grave: [],
+          extraMonsterZone: [null, null],
+          fieldZone: null,
+          hand: [],
+          mainMonsterZone: [null, null, null, null, null],
+          spellZone: [null, null, null, null, null],
+        },
+      },
+      {
+        lp: 8000,
+        field: {
+          deck: setupPile(1, deckData.player2.deck.main.length, "deck"),
+          extra: setupPile(1, deckData.player2.deck.extra.length, "extra"),
+          banish: [],
+          grave: [],
+          extraMonsterZone: [null, null],
+          fieldZone: null,
+          hand: [],
+          mainMonsterZone: [null, null, null, null, null],
+          spellZone: [null, null, null, null, null],
+        },
+      },
+    ],
+  });
+
+  (window as any).socket = socket;
+  socket.on("duel_event", (events) => {
+    processServerEvents(events);
+  });
+
+  gs().queueEvent({ event: { type: "start" }, nextState: egs() });
+
+  return null; // No duel handle to return
+}
+
+export function processServerEvents(events: any) {
+  console.log("Received server events:", events);
+  if (!ocg) {
+    return;
+  }
+
+  const messages: OcgMessage[] = events.map(
+    (e: any): OcgMessage => ({ ...e, type: e.type as OcgMessageType }),
+  );
+
+  gs().appendDuelLog(...messages);
+
+  for (const [_index, m] of messages.entries()) {
+    switch (m.type) {
+      case OcgMessageType.START: {
+        break;
+      }
+      case OcgMessageType.DRAW: {
+        const player = m.player as 0 | 1;
+        const cardUpdates: PartialCardInfo[] = m.drawn.map((drawn, index) => {
+          const card = egs().players[player].field.deck[index];
+          preloadTexture(drawn.code);
+          return { id: card.id, code: drawn.code };
+        });
+
+        gs().updateCards(cardUpdates);
+
+        let nextState = egs();
+        for (const drawn of m.drawn) {
+          const topCard = nextState.players[player].field.deck[0];
+          const position =
+            drawn.position === OcgPosition.FACEDOWN ? "down_atk" : "up_atk";
+          nextState = moveCard(
+            nextState,
+            { ...topCard, code: drawn.code, position },
+            cardPos(player, "hand", Infinity),
+          );
+        }
+
+        const lastEvent = gs().events.at(-1);
+        if (lastEvent?.event.type === "draw") {
+          gs().queueEvent(
+            {
+              event: {
+                type: "draw",
+                player1: [
+                  ...lastEvent.event.player1,
+                  ...(player === 0 ? m.drawn.map((c) => c.code) : []),
+                ],
+                player2: [
+                  ...lastEvent.event.player2,
+                  ...(player === 1 ? m.drawn.map((c) => c.code) : []),
+                ],
+              },
+              nextState,
+            },
+            true,
+          );
+        } else {
+          gs().queueEvent({
+            event: {
+              type: "draw",
+              player1: player === 0 ? m.drawn.map((c) => c.code) : [],
+              player2: player === 1 ? m.drawn.map((c) => c.code) : [],
+            },
+            nextState,
+          });
+        }
+        break;
+      }
+      case OcgMessageType.NEW_TURN: {
+        const nextState = {
+          ...egs(),
+          turn: egs().turn + 1,
+          turnPlayer: m.player as 0 | 1,
+          phase: "dp" as const,
+        };
+        gs().queueEvent({ event: { type: "phase" }, nextState });
+        break;
+      }
+      case OcgMessageType.NEW_PHASE: {
+        const nextState = egs();
+        switch (m.phase) {
+          case OcgPhase.DRAW:
+            nextState.phase = "dp";
+            gs().queueEvent({ event: { type: "phase" }, nextState });
+            break;
+          case OcgPhase.STANDBY:
+            nextState.phase = "sp";
+            gs().queueEvent({ event: { type: "phase" }, nextState });
+            break;
+          case OcgPhase.MAIN1:
+            nextState.phase = "m1";
+            gs().queueEvent({ event: { type: "phase" }, nextState });
+            break;
+          case OcgPhase.BATTLE_START:
+            nextState.phase = "bp1";
+            gs().queueEvent({ event: { type: "phase" }, nextState });
+            break;
+          case OcgPhase.BATTLE_STEP:
+            nextState.phase = "bp2";
+            gs().queueEvent({ event: { type: "phase" }, nextState });
+            break;
+          case OcgPhase.DAMAGE:
+            nextState.phase = "bp3";
+            gs().queueEvent({ event: { type: "phase" }, nextState });
+            break;
+          case OcgPhase.DAMAGE_CAL:
+            nextState.phase = "bp4";
+            gs().queueEvent({ event: { type: "phase" }, nextState });
+            break;
+          case OcgPhase.BATTLE:
+            nextState.phase = "bp5";
+            gs().queueEvent({ event: { type: "phase" }, nextState });
+            break;
+          case OcgPhase.MAIN2:
+            nextState.phase = "m2";
+            gs().queueEvent({ event: { type: "phase" }, nextState });
+            break;
+          case OcgPhase.END:
+            nextState.phase = "ep";
+            gs().queueEvent({ event: { type: "phase" }, nextState });
+            break;
+        }
+        break;
+      }
+      case OcgMessageType.SELECT_OPTION: {
+        gs().openDialog({
+          type: "option",
+          id: uuid(),
+          player: m.player as 0 | 1,
+          title: "Select an option",
+          options: m.options.map((o, i) => ({
+            name: getDesc(o) ?? o.toString(),
+            response: { type: OcgResponseType.SELECT_OPTION, index: i },
+          })),
+        });
+        break;
+      }
+      case OcgMessageType.SELECT_IDLECMD: {
+        const actions: CardAction[] = [];
+        for (const [index, action] of m.activates.entries()) {
+          actions.push({
+            kind: "activate",
+            response: {
+              type: OcgResponseType.SELECT_IDLECMD,
+              action: SelectIdleCMDAction.SELECT_ACTIVATE,
+              index,
+            },
+            card: {
+              ...getCardInPos(egs(), convertLocation(action)!)!,
+              code: action.code,
+            },
+          });
+        }
+        for (const [index, action] of m.summons.entries()) {
+          actions.push({
+            kind: "summon",
+            response: {
+              type: OcgResponseType.SELECT_IDLECMD,
+              action: SelectIdleCMDAction.SELECT_SUMMON,
+              index,
+            },
+            card: {
+              ...getCardInPos(egs(), convertLocation(action)!)!,
+              code: action.code,
+            },
+          });
+        }
+        for (const [index, action] of m.special_summons.entries()) {
+          actions.push({
+            kind: "specialSummon",
+            response: {
+              type: OcgResponseType.SELECT_IDLECMD,
+              action: SelectIdleCMDAction.SELECT_SPECIAL_SUMMON,
+              index,
+            },
+            card: {
+              ...getCardInPos(egs(), convertLocation(action)!)!,
+              code: action.code,
+            },
+          });
+        }
+        for (const [index, action] of m.monster_sets.entries()) {
+          actions.push({
+            kind: "setMonster",
+            response: {
+              type: OcgResponseType.SELECT_IDLECMD,
+              action: SelectIdleCMDAction.SELECT_MONSTER_SET,
+              index,
+            },
+            card: {
+              ...getCardInPos(egs(), convertLocation(action)!)!,
+              code: action.code,
+            },
+          });
+        }
+        for (const [index, action] of m.spell_sets.entries()) {
+          actions.push({
+            kind: "setSpell",
+            response: {
+              type: OcgResponseType.SELECT_IDLECMD,
+              action: SelectIdleCMDAction.SELECT_SPELL_SET,
+              index,
+            },
+            card: {
+              ...getCardInPos(egs(), convertLocation(action)!)!,
+              code: action.code,
+            },
+          });
+        }
+        for (const [index, action] of m.pos_changes.entries()) {
+          actions.push({
+            kind: "changePos",
+            response: {
+              type: OcgResponseType.SELECT_IDLECMD,
+              action: SelectIdleCMDAction.SELECT_POS_CHANGE,
+              index,
+            },
+            card: {
+              ...getCardInPos(egs(), convertLocation(action)!)!,
+              code: action.code,
+            },
+          });
+        }
+
+        // End turn / phase changes
+        if (m.to_bp) {
+          actions.push({
+            kind: "continue",
+            card: null,
+            response: {
+              type: OcgResponseType.SELECT_IDLECMD,
+              action: SelectIdleCMDAction.TO_BP,
+              index: null,
+            },
+          });
+        }
+        if (m.to_ep) {
+          actions.push({
+            kind: "continue",
+            card: null,
+            response: {
+              type: OcgResponseType.SELECT_IDLECMD,
+              action: SelectIdleCMDAction.TO_EP,
+              index: null,
+            },
+          });
+        }
+        gs().setActions(actions);
+        break;
+      }
+      case OcgMessageType.MOVE: {
+        const source = convertLocation(m.from);
+        const dest = convertLocation(m.to);
+        const position = convertPosition(m.to.position)!;
+
+        const code = dest?.location === "deck" ? 0 : m.card;
+
+        const card = source ? getCardInPos(egs(), source) : null;
+
+        if (!card) {
+          if (!dest) {
+            // maybe shouldn't happen
+            console.warn("werid move: ", m);
+            break;
+          }
+
+          // new card
+          const nextState = setCard(
+            egs(),
+            {
+              id: uuid(),
+              code,
+              position,
+              pos: dest,
+              materials: [],
+              overlaySize: 0,
+            },
+            dest,
+          );
+          const nextCard = getCardInPos(nextState, dest)!;
+          gs().queueEvent({
+            event: { type: "newCard", card: nextCard },
+            nextState,
+          });
+          break;
+        }
+
+        if (code) {
+          preloadTexture(code);
+          gs().updateCards([{ id: card.id, code }]);
+        }
+
+        if (dest) {
+          const nextState = moveCard(egs(), { ...card, code, position }, dest);
+          const nextCard = getCardInPos(nextState, dest)!;
+          gs().queueEvent({
+            event: { type: "move", card, nextCard },
+            nextState,
+          });
+          break;
+        }
+
+        if (!card) {
+          // maybe shouldn't happen
+          console.warn("werid move: ", m);
+          break;
+        }
+        // remove card
+        const nextState = setCard(egs(), null, source!);
+        gs().queueEvent({
+          event: { type: "removeCard", card },
+          nextState,
+        });
+        break;
+      }
+      case OcgMessageType.POS_CHANGE: {
+        const source = convertLocation(m)!;
+        const card = getCardInPos(egs(), source)!;
+        const position = convertPosition(m.position)!;
+        const code =
+          position === "up_atk" || position === "up_def" ? m.code : 0;
+
+        if (code) {
+          preloadTexture(code);
+          gs().updateCards([{ id: card.id, code }]);
+        }
+
+        const nextState = setCard(egs(), { ...card, code, position }, card.pos);
+        const nextCard = getCardInPos(nextState, card.pos)!;
+        gs().queueEvent({
+          event: { type: "move", card, nextCard },
+          nextState,
+        });
+        break;
+      }
+      case OcgMessageType.SET: {
+        break;
+      }
+      case OcgMessageType.SHUFFLE_HAND: {
+        if (m.cards.length === 0) {
+          break;
+        }
+        const player = m.player as 0 | 1;
+        const nextState = reorderHand(egs(), player, m.cards);
+        gs().queueEvent({
+          event: { type: "shuffle", player },
+          nextState,
+        });
+        break;
+      }
+      case OcgMessageType.SHUFFLE_DECK: {
+        break;
+      }
+      case OcgMessageType.SPSUMMONING: {
+        // attach event to last move
+        const lastEvent = gs().events.at(-1);
+        if (lastEvent?.event.type === "move") {
+          gs().queueEvent(
+            {
+              event: { ...lastEvent.event, reason: "spsummon" },
+              nextState: lastEvent.nextState,
+            },
+            true,
+          );
+        }
+        break;
+      }
+      case OcgMessageType.SUMMONING: {
+        // attach event to last move
+        const lastEvent = gs().events.at(-1);
+        if (lastEvent?.event.type === "move") {
+          gs().queueEvent(
+            {
+              event: { ...lastEvent.event, reason: "summon" },
+              nextState: lastEvent.nextState,
+            },
+            true,
+          );
+        }
+        break;
+      }
+      case OcgMessageType.SUMMONED: {
+        break;
+      }
+      case OcgMessageType.SPSUMMONED: {
+        break;
+      }
+      case OcgMessageType.CHAINING: {
+        const origin = convertLocation(m)!;
+        const trigger = convertLocation({
+          controller: m.triggering_controller,
+          location: m.triggering_location,
+          sequence: m.triggering_sequence,
+        })!;
+
+        const card = getCardInPos(egs(), origin)!;
+
+        const nextState = appendChain(egs(), {
+          card,
+          trigger,
+          link: m.chain_size,
+        });
+        gs().queueEvent({
+          event: { type: "chain", card, trigger, link: m.chain_size },
+          nextState,
+        });
+        break;
+      }
+      case OcgMessageType.CHAINED: {
+        break;
+      }
+      case OcgMessageType.CHAIN_SOLVING: {
+        break;
+      }
+      case OcgMessageType.CHAIN_SOLVED: {
+        const nextState = popChain(egs());
+        gs().queueEvent({
+          event: { type: "chainSolved", link: m.chain_size },
+          nextState,
+        });
+        break;
+      }
+      case OcgMessageType.CHAIN_END: {
+        break;
+      }
+      case OcgMessageType.CHAIN_NEGATED: {
+        break;
+      }
+      case OcgMessageType.CHAIN_DISABLED: {
+        break;
+      }
+      case OcgMessageType.SELECT_CHAIN: {
+        if (m.selects.length === 0) {
+          // TODO: maybe move somewhere else
+          setTimeout(() => {
+            sendResponse({ type: OcgResponseType.SELECT_CHAIN, index: null });
+            if (!gs().online) {
+              runSimulatorStep();
+            }
+          }, 1);
+          break;
+        }
+
+        gs().openDialog({
+          id: uuid(),
+          title: m.forced ? `Chain an optional effect.` : "Chain an effect.",
+          type: "chain",
+          player: m.player as 0 | 1,
+          forced: m.forced,
+          cards: m.selects.map((s) => ({
+            code: s.code,
+            ...convertLocation(s)!,
+            position: convertPosition(s.position)!,
+          })),
+        });
+        break;
+      }
+      case OcgMessageType.SELECT_YESNO: {
+        const title = getDesc(m.description);
+        gs().openDialog({
+          id: uuid(),
+          title: title ?? `${m.description}`,
+          player: m.player as 0 | 1,
+          type: "yesno",
+        });
+        break;
+      }
+      case OcgMessageType.SELECT_EFFECTYN: {
+        let text;
+        if (m.description === 0n) {
+          const event_string = "EVENT"; // set with last event
+          const formatted = sprintf(
+            getSysString(200) ?? "",
+            getCardName(m.code),
+            formatLocation(m.location, m.sequence) ?? "?",
+          );
+          text = `${event_string}\n${formatted}`;
+        } else if (m.description === 221n) {
+          const event_string = "EVENT"; // set with last event
+          const formatted = sprintf(
+            getSysString(221) ?? "",
+            getCardName(m.code),
+            formatLocation(m.location, m.sequence) ?? "?",
+          );
+          text = `${event_string}\n${formatted}\n${getSysString(223) ?? ""}`;
+        } else {
+          const formatted = sprintf(
+            getDesc(m.description) ?? "",
+            getCardName(m.code),
+          );
+          text = formatted;
+        }
+
+        gs().openDialog({
+          id: uuid(),
+          title: text,
+          type: "effectyn",
+          player: m.player as 0 | 1,
+        });
+        break;
+      }
+      case OcgMessageType.SELECT_CARD: {
+        gs().openDialog({
+          id: uuid(),
+          title: `Select ${m.min} to ${m.max} card(s).`,
+          type: "cards",
+          player: m.player as 0 | 1,
+          min: m.min,
+          max: m.max,
+          canCancel: m.can_cancel,
+          cards: m.selects.map((s) => ({
+            code: s.code,
+            ...convertLocation(s)!,
+            position: convertPosition(s.position)!,
+          })),
+        });
+        break;
+      }
+      case OcgMessageType.SELECT_PLACE: {
+        gs().setFieldSelect({
+          positions: parseFieldMask(m.field_mask).map((c) => ({
+            ...c,
+            controller:
+              m.player === 0 ? c.controller : ((1 - c.controller) as 0 | 1),
+          })),
+          count: m.count,
+        });
+        break;
+      }
+      case OcgMessageType.SELECT_POSITION: {
+        const positions = ocgPositionParse(m.positions).map(convertPosition);
+        gs().openDialog({
+          id: uuid(),
+          title: `Select position for ${getCardName(m.code)}`,
+          type: "position",
+          player: m.player as 0 | 1,
+          code: m.code,
+          positions: positions as CardPosition[],
+        });
+        break;
+      }
+      case OcgMessageType.SELECT_UNSELECT_CARD: {
+        gs().openDialog({
+          id: uuid(),
+          title: `Select/unselect cards`,
+          type: "selectUnselect",
+          player: m.player as 0 | 1,
+          min: m.min,
+          max: m.max,
+          canCancel: m.can_cancel,
+          canFinish: m.can_finish,
+          selects: m.select_cards.map((s, i) => ({
+            code: s.code,
+            ...convertLocation(s)!,
+            position: convertPosition(s.position)!,
+            response: {
+              type: OcgResponseType.SELECT_UNSELECT_CARD,
+              index: i,
+            },
+          })),
+          unselects: m.unselect_cards.map((s, i) => ({
+            code: s.code,
+            ...convertLocation(s)!,
+            position: convertPosition(s.position)!,
+            response: {
+              type: OcgResponseType.SELECT_UNSELECT_CARD,
+              index: m.select_cards.length + i,
+            },
+          })),
+        });
+        break;
+      }
+      case OcgMessageType.HINT: {
+        switch (m.hint_type) {
+          case OcgHintType.MESSAGE: {
+            const msg = getDesc(m.hint);
+            console.log(`Hint message for player ${m.player + 1}: ${msg}`);
+            break;
+          }
+          case OcgHintType.EVENT: {
+            const msg = getDesc(m.hint);
+            console.log(`Hint event for player ${m.player + 1}: ${msg}`);
+            break;
+          }
+          case OcgHintType.SELECTMSG: {
+            const msg = getDesc(m.hint);
+            console.log(`Hint select for player ${m.player + 1}: ${msg}`);
+            break;
+          }
+          default: {
+            const type = Object.entries(OcgHintType).find(
+              (c) => c[1] === m.hint_type,
+            )?.[0];
+            console.log(`unknown hint type ${type ?? m.hint_type}`, m);
+            break;
+          }
+        }
+        break;
+      }
+      case OcgMessageType.CARD_HINT: {
+        const msg = getDesc(m.description);
+        console.log(`Hint message for player ${m.controller + 1}: ${msg}`);
+        break;
+      }
+      case OcgMessageType.CONFIRM_CARDS: {
+        break;
+      }
+      case OcgMessageType.DAMAGE: {
+        const player = m.player as 0 | 1;
+        const nextState = {
+          ...egs(),
+          players: R.map(egs().players, (p, i) =>
+            i === player ? { ...p, lp: Math.max(0, p.lp - m.amount) } : p,
+          ),
+        };
+
+        gs().queueEvent({
+          event: { type: "lpDamage", amount: m.amount, player },
+          nextState,
+        });
+        break;
+      }
+      case OcgMessageType.RETRY: {
+        break;
+      }
+      case OcgMessageType.SELECT_BATTLECMD: {
+        const actions: CardAction[] = [];
+
+        for (const [index, action] of m.chains.entries()) {
+          actions.push({
+            kind: "activate",
+            response: {
+              type: OcgResponseType.SELECT_BATTLECMD,
+              action: SelectBattleCMDAction.SELECT_CHAIN,
+              index,
+            } as any,
+            card: {
+              ...getCardInPos(egs(), convertLocation(action)!)!,
+              code: action.code,
+            },
+          });
+        }
+
+        for (const [index, action] of m.attacks.entries()) {
+          actions.push({
+            kind: "attack",
+            response: {
+              type: OcgResponseType.SELECT_BATTLECMD,
+              action: SelectBattleCMDAction.SELECT_BATTLE,
+              index,
+            } as any,
+            card: {
+              ...getCardInPos(egs(), convertLocation(action)!)!,
+              code: action.code,
+            },
+          });
+        }
+
+        if (m.to_m2) {
+          actions.push({
+            kind: "continue",
+            card: null,
+            response: {
+              type: OcgResponseType.SELECT_BATTLECMD,
+              action: SelectBattleCMDAction.TO_M2,
+              index: null,
+            } as any,
+          });
+        }
+        if (m.to_ep) {
+          actions.push({
+            kind: "continue",
+            card: null,
+            response: {
+              type: OcgResponseType.SELECT_BATTLECMD,
+              action: SelectBattleCMDAction.TO_EP,
+              index: null,
+            } as any,
+          });
+        }
+
+        gs().setActions(actions);
+        break;
+      }
+      default: {
+        console.log(`unknown message ${ocgMessageTypeStrings.get(m.type)}`, m);
+        break;
+      }
+    }
+  }
 }
 
 export async function createGame(
@@ -1145,6 +1922,17 @@ function parseFieldMask(mask: number) {
 }
 
 export function sendResponse(resp: OcgResponse) {
+  if (gs().online) {
+    const socket = (window as any).socket as Socket | undefined;
+    if (socket) {
+      socket.emit("action", resp);
+    }
+    useGameStore.getState().setActions([]);
+    useGameStore.getState().closeDialog();
+    useGameStore.getState().setSelectedCard(null);
+    useGameStore.getState().setFieldSelect(null);
+    return;
+  }
   if (!ocg || !gameInstance) {
     return;
   }

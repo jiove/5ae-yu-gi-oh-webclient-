@@ -8,6 +8,7 @@ import { DuelEvent } from "./event";
 import { uuid } from "../../lib/uuid";
 
 export interface GameState {
+  online: boolean;
   players: [PlayerState, PlayerState];
   chain: ChainState[];
   turn: number;
@@ -242,6 +243,7 @@ function createInitialPlayerState(): PlayerState {
 export const useGameStore = create(
   combine(
     {
+      online: false,
       players: [createInitialPlayerState(), createInitialPlayerState()],
       chain: [],
       turn: 0,

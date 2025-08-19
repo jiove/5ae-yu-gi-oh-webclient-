@@ -51,8 +51,10 @@ import { useEventCallback } from "usehooks-ts";
 import { useShallow } from "zustand/react/shallow";
 import { cn } from "../lib/cn";
 import { CardAnimationRef, CardAnimations } from "./animations";
+import { Socket } from "socket.io-client";
 import {
   createGame,
+  createOnlineGame,
   egs,
   gs,
   loadedData,
@@ -117,12 +119,16 @@ extend({
 
 export interface GameLoaderProps {
   options: Parameters<typeof createGame>[0];
+  socket?: Socket | null;
 }
 
-export function GameLoader({ options }: GameLoaderProps) {
+export function GameLoader({ options, socket }: GameLoaderProps) {
   const { promise: loadGame } = useQuery({
     queryKey: ["game", options],
-    queryFn: ({ signal }) => createGame(options, signal),
+    queryFn: ({ signal }) =>
+      socket
+        ? createOnlineGame(socket, options, signal)
+        : createGame(options, signal),
     staleTime: Infinity,
     gcTime: Infinity,
   });
@@ -480,11 +486,11 @@ function useRightClickCancel() {
       switch (dialog.type) {
         case "yesno":
           sendResponse({ type: OcgResponseType.SELECT_YESNO, yes: false });
-          runSimulatorStep();
+          if (!gs().online) runSimulatorStep();
           break;
         case "effectyn":
           sendResponse({ type: OcgResponseType.SELECT_EFFECTYN, yes: false });
-          runSimulatorStep();
+          if (!gs().online) runSimulatorStep();
           break;
         case "cards":
           if (dialog.canCancel || dialog.min === 0) {
@@ -492,7 +498,7 @@ function useRightClickCancel() {
               type: OcgResponseType.SELECT_CARD,
               indicies: dialog.canCancel ? null : [],
             });
-            runSimulatorStep();
+            if (!gs().online) runSimulatorStep();
           }
           break;
         case "chain":
@@ -501,7 +507,7 @@ function useRightClickCancel() {
               type: OcgResponseType.SELECT_CHAIN,
               index: null,
             });
-            runSimulatorStep();
+            if (!gs().online) runSimulatorStep();
           }
           break;
         case "actionMany":
@@ -561,7 +567,7 @@ function GameInitializer({}: GameInitializerProps) {
       useGameStore
         .getState()
         .queueEvent({ event: { type: "start" }, nextState: egs() });
-      runSimulatorStep();
+      if (!gs().online) runSimulatorStep();
     }
   }, [isLoading, initPhase]);
 
@@ -720,7 +726,7 @@ function DialogSelectPosition({
                 down_def: OcgPosition.FACEDOWN_DEFENSE,
               }[selected],
             });
-            runSimulatorStep();
+            if (!gs().online) runSimulatorStep();
           }}
           aria-disabled={selected === null}
         >
@@ -751,7 +757,7 @@ function DialogSelectUnselect({
               onSelect={() => {}}
               onUnselect={() => {
                 sendResponse(c.response);
-                runSimulatorStep();
+                if (!gs().online) runSimulatorStep();
               }}
             />
           ))}
@@ -775,7 +781,7 @@ function DialogSelectUnselect({
                 type: OcgResponseType.SELECT_UNSELECT_CARD,
                 index: null,
               });
-              runSimulatorStep();
+              if (!gs().online) runSimulatorStep();
             }}
           >
             {unselects.length > 0 ? "Finish" : "Cancel"}
@@ -785,7 +791,7 @@ function DialogSelectUnselect({
           onClick={() => {
             if (selected === null) return;
             sendResponse(selects[selected].response);
-            runSimulatorStep();
+              if (!gs().online) runSimulatorStep();
           }}
           aria-disabled={selected === null}
         >
@@ -831,7 +837,7 @@ function DialogSelectChain({
                 type: OcgResponseType.SELECT_CHAIN,
                 index: null,
               });
-              runSimulatorStep();
+              if (!gs().online) runSimulatorStep();
             }}
           >
             {cards.length === 0 ? "Continue" : "Cancel"}
@@ -847,7 +853,7 @@ function DialogSelectChain({
                 type: OcgResponseType.SELECT_CHAIN,
                 index: selected,
               });
-              runSimulatorStep();
+              if (!gs().online) runSimulatorStep();
             }}
             aria-disabled={selected === null}
           >
@@ -898,8 +904,8 @@ function DialogSelectActionMany({
               return;
             }
             if ("response" in actions[selected] && actions[selected].response) {
-            sendResponse(actions[selected].response);
-            runSimulatorStep();
+              sendResponse(actions[selected].response);
+              if (!gs().online) runSimulatorStep();
             }
           }}
           aria-disabled={selected === null}
@@ -924,7 +930,7 @@ function DialogSelectOption({ dialog: { options } }: DialogSelectOptionProps) {
           key={i}
           onClick={() => {
             sendResponse(o.response);
-            runSimulatorStep();
+            if (!gs().online) runSimulatorStep();
           }}
         >
           {o.name}
@@ -979,7 +985,7 @@ function DialogSelectCard({
               type: OcgResponseType.SELECT_CARD,
               indicies: [...selected.values()],
             });
-            runSimulatorStep();
+            if (!gs().online) runSimulatorStep();
           }}
           aria-disabled={!canContinue}
         >
@@ -992,7 +998,7 @@ function DialogSelectCard({
                 type: OcgResponseType.SELECT_CARD,
                 indicies: canCancel ? null : [],
               });
-              runSimulatorStep();
+              if (!gs().online) runSimulatorStep();
             }}
           >
             Cancel
@@ -1018,7 +1024,7 @@ function DialogSelectYesNo({ dialog: { type } }: DialogSelectYesNoProps) {
           : OcgResponseType.SELECT_EFFECTYN,
       yes,
     });
-    runSimulatorStep();
+    if (!gs().online) runSimulatorStep();
   }, []);
 
   return (
@@ -1197,7 +1203,7 @@ function RenderCardActions({ card, wrapperRef }: RenderCardActionsProps) {
                       });
                     } else if ("response" in c && c.response) {
                       sendResponse(c.response);
-                      runSimulatorStep();
+                      if (!gs().online) runSimulatorStep();
                     }
                   }}
                 >
@@ -1508,7 +1514,7 @@ function GlobalActions() {
       <Button
         onClick={() => {
           sendResponse(action.response as any);
-          runSimulatorStep();
+          if (!gs().online) runSimulatorStep();
         }}
       >
         {label}

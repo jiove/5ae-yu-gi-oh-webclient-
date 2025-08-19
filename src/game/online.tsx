@@ -105,7 +105,7 @@ export function OnlineGame({ roomId }: { roomId: string }) {
       ) : (
         <div className="flex-1 min-h-0">
           {/* Carico il gioco in 3D */}
-          <GameLoaderDyn options={gameOpts} />
+          <GameLoaderDyn options={gameOpts} socket={socket} />
         </div>
       )}
     </div>
